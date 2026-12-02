@@ -45,14 +45,14 @@
 
     <ItemGroup>
         <PackageReference Include="Kevlar" Version="1.5.2" />
-        <PackageReference Include="Soenneker.Extensions.Configuration" Version="11.0.920" />
+        <PackageReference Include="Soenneker.Extensions.Configuration" Version="11.0.921" />
         <PackageReference Include="Soenneker.Libraries.Git.Linux" Version="11.0.194" PrivateAssets="analyzers;build" />
         <PackageReference Include="Soenneker.Libraries.Git.Windows" Version="4.0.1160" PrivateAssets="analyzers;build" />
         <PackageReference Include="Soenneker.Utils.File" Version="11.0.2360" />
-        <PackageReference Include="Soenneker.Utils.Process" Version="11.0.1635" />
+        <PackageReference Include="Soenneker.Utils.Process" Version="11.0.1636" />
         <PackageReference Include="Soenneker.Utils.Paths.Resources" Version="11.0.341" />
     </ItemGroup>
     <ItemGroup>
-        <PackageReference Include="Soenneker.Extensions.ValueTask" Version="11.0.138" />
+        <PackageReference Include="Soenneker.Extensions.ValueTask" Version="11.0.139" />
     </ItemGroup>
 </Project>
