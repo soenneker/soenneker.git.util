@@ -45,7 +45,7 @@
 
     <ItemGroup>
         <PackageReference Include="Kevlar" Version="1.5.2" />
-        <PackageReference Include="Soenneker.Extensions.Configuration" Version="11.0.922" />
+        <PackageReference Include="Soenneker.Extensions.Configuration" Version="11.0.923" />
         <PackageReference Include="Soenneker.Libraries.Git.Linux" Version="11.0.204" PrivateAssets="analyzers;build" />
         <PackageReference Include="Soenneker.Libraries.Git.Windows" Version="4.0.1160" PrivateAssets="analyzers;build" />
         <PackageReference Include="Soenneker.Utils.File" Version="11.0.2374" />
