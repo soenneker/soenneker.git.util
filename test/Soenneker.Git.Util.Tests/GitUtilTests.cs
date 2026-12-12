@@ -52,7 +52,39 @@ public class GitUtilTests : HostedUnitTest
         }
         finally
         {
-            DeleteDirectory(root);
+            await DeleteDirectory(root);
+        }
+    }
+
+    [Test]
+    public async ValueTask GetAllDirtyRepositories_should_filter_mixed_repositories_in_both_scan_modes(CancellationToken cancellationToken)
+    {
+        string root = Directory.CreateTempSubdirectory().FullName;
+        var expected = new List<string>();
+
+        try
+        {
+            // Eight siblings reach the partition threshold for two workers.
+            for (var i = 0; i < 8; i++)
+            {
+                string repo = Directory.CreateDirectory(Path.Join(root, $"repo-{i}")).FullName;
+                await RunGit("init", repo, cancellationToken);
+                if (i % 2 == 0)
+                    continue;
+
+                await _fileUtil.Write(Path.Join(repo, "dirty.txt"), "dirty", cancellationToken: cancellationToken);
+                expected.Add(repo);
+            }
+
+            foreach (int limit in new[] { 1, 2 })
+            {
+                List<string> result = await _util.GetAllDirtyRepositories(root, cancellationToken, limit);
+                result.Should().BeEquivalentTo(expected);
+            }
+        }
+        finally
+        {
+            await DeleteDirectory(root);
         }
     }
 
@@ -75,7 +107,7 @@ public class GitUtilTests : HostedUnitTest
         }
         finally
         {
-            DeleteDirectory(repo);
+            await DeleteDirectory(repo);
         }
     }
 
@@ -108,7 +140,7 @@ public class GitUtilTests : HostedUnitTest
         }
         finally
         {
-            DeleteDirectory(root);
+            await DeleteDirectory(root);
         }
     }
 
@@ -146,7 +178,7 @@ public class GitUtilTests : HostedUnitTest
         }
         finally
         {
-            DeleteDirectory(root);
+            await DeleteDirectory(root);
         }
     }
 
@@ -175,7 +207,7 @@ public class GitUtilTests : HostedUnitTest
         }
         finally
         {
-            DeleteDirectory(root);
+            await DeleteDirectory(root);
         }
     }
 
@@ -207,7 +239,7 @@ public class GitUtilTests : HostedUnitTest
         }
         finally
         {
-            DeleteDirectory(root);
+            await DeleteDirectory(root);
         }
     }
 
@@ -264,9 +296,7 @@ public class GitUtilTests : HostedUnitTest
         if (!Directory.Exists(path))
             return;
 
-        foreach (string file in Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories))
-            File.SetAttributes(file, FileAttributes.Normal);
-
+        await _fileUtil.TryRemoveReadonlyAndArchiveAttributesFromAll(path, log: false);
         Directory.Delete(path, true);
     }
 }

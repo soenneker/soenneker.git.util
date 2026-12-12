@@ -20,9 +20,10 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.Win32.SafeHandles;
 using Soenneker.Utils.Random;
 using Soenneker.Utils.Runtime;
+
+using RepositoryEntries = System.IO.Enumeration.FileSystemEnumerable<(string Root, System.Threading.Tasks.ValueTask<bool> IsRepository)>;
 
 namespace Soenneker.Git.Util;
 
@@ -50,9 +51,6 @@ public sealed partial class GitUtil : IGitUtil
     private string? _gitBinaryPath;
     private readonly RetryPolicy _retry429;
 
-    // Cache Authorization header per token to avoid base64 work every call
-    private readonly ConcurrentDictionary<string, string> _authHeaderCache = new(StringComparer.Ordinal);
-    
     private static readonly int _defaultMaxParallelism = Math.Min(Environment.ProcessorCount, 8);
 
     private const string _gitTerminalPromptKey = "GIT_TERMINAL_PROMPT";
@@ -131,38 +129,18 @@ public sealed partial class GitUtil : IGitUtil
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private string BuildAuthHeaderCached(string? token = null)
-    {
-        token ??= _configToken ?? throw new InvalidOperationException("A token is required but none was provided.");
-
-        return _authHeaderCache.GetOrAdd(token, static t =>
-        {
-            // GitHub docs recommend "x-access-token", but any non-empty string works
-            const string user = "x-access-token";
-
-            // Avoid interpolation
-            string userColonToken = string.Concat(user, ":", t);
-
-            // Base64 is unavoidable unless you implement span-based Base64 encoding; caching makes it amortized.
-            string basic = Convert.ToBase64String(Encoding.ASCII.GetBytes(userColonToken));
-
-            return string.Concat("Authorization: Basic ", basic);
-        });
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private Dictionary<string, string> GetAuthEnvCached(string? token)
     {
         token ??= _configToken ?? throw new InvalidOperationException("A token is required but none was provided.");
 
-        return _authEnvironmentCache.GetOrAdd(token, static (t, self) => new Dictionary<string, string>(capacity: 5, StringComparer.Ordinal)
+        return _authEnvironmentCache.GetOrAdd(token, static t => new Dictionary<string, string>(capacity: 5, StringComparer.Ordinal)
         {
             [_gitTerminalPromptKey] = _gitTerminalPromptValue,
             ["GIT_CONFIG_COUNT"] = "1",
             ["GIT_CONFIG_KEY_0"] = "http.https://github.com/.extraheader",
-            ["GIT_CONFIG_VALUE_0"] = self.BuildAuthHeaderCached(t),
+            ["GIT_CONFIG_VALUE_0"] = "Authorization: Basic " + Convert.ToBase64String(Encoding.ASCII.GetBytes("x-access-token:" + t)),
             ["GIT_ASKPASS"] = ""
-        }, this);
+        });
     }
 
     private static Dictionary<string, string> CreateCommitEnvironment(string name, string email)
@@ -177,13 +155,26 @@ public sealed partial class GitUtil : IGitUtil
         };
     }
 
-    public async ValueTask<List<string>> Run(string arguments, string? workingDirectory = null, Dictionary<string, string>? env = null, bool log = true,
+    public ValueTask<List<string>> Run(string arguments, string? workingDirectory = null, Dictionary<string, string>? env = null, bool log = true,
         CancellationToken cancellationToken = default)
     {
-        string gitBinaryPath = await GetGitBinaryPath(cancellationToken)
-            .NoSync();
+        string? cached = Volatile.Read(ref _gitBinaryPath);
+        return cached is null
+            ? RunAfterInitialization(arguments, workingDirectory, env, log, cancellationToken)
+            : StartGit(cached, arguments, workingDirectory, env, log, cancellationToken);
+    }
 
-        if (_logGitCommands && log)
+    private async ValueTask<List<string>> RunAfterInitialization(string arguments, string? workingDirectory, Dictionary<string, string>? env,
+        bool log, CancellationToken cancellationToken)
+    {
+        string path = await GetGitBinaryPath(cancellationToken).NoSync();
+        return await StartGit(path, arguments, workingDirectory, env, log, cancellationToken).NoSync();
+    }
+
+    private ValueTask<List<string>> StartGit(string gitBinaryPath, string arguments, string? workingDirectory, Dictionary<string, string>? env,
+        bool log, CancellationToken cancellationToken)
+    {
+        if (_logGitCommands && log && _logger.IsEnabled(LogLevel.Information))
             _logger.LogInformation("[git] {GitBinary} {Arguments} (cwd: {Cwd})", gitBinaryPath, arguments, workingDirectory ?? "<null>");
 
         Dictionary<string, string>? actualEnv = env;
@@ -202,22 +193,17 @@ public sealed partial class GitUtil : IGitUtil
             actualEnv[_gitTerminalPromptKey] = _gitTerminalPromptValue;
         }
 
-        return await _processUtil.Start(gitBinaryPath, workingDirectory, arguments, environmentalVars: actualEnv, log: log, cancellationToken: cancellationToken)
-                                 .NoSync();
+        return _processUtil.Start(gitBinaryPath, workingDirectory, arguments, environmentalVars: actualEnv, log: log, cancellationToken: cancellationToken);
     }
 
     private async ValueTask<string> GetGitBinaryPath(CancellationToken cancellationToken)
     {
-        string? cached = Volatile.Read(ref _gitBinaryPath);
-        if (cached is not null)
-            return cached;
-
         await _gitBinaryPathLock.WaitAsync(cancellationToken)
                                 .NoSync();
 
         try
         {
-            cached = _gitBinaryPath;
+            string? cached = _gitBinaryPath;
             if (cached is not null)
                 return cached;
 
@@ -236,7 +222,7 @@ public sealed partial class GitUtil : IGitUtil
     {
         // Use cancellation to stop discovery/scheduling, but never force-cancel an operation after it
         // starts mutating a repository. Abruptly killing Git can strand index, ref, pack, or GC locks.
-        if (parallel)
+        if (parallel && repos.Count > 1 && GetMaxParallelism(maxParallelism) > 1)
         {
             await Parallel.ForEachAsync(repos, CreateParallelOptions(ct, maxParallelism), (repo, _) => action(repo, CancellationToken.None))
                           .NoSync();
@@ -283,8 +269,9 @@ public sealed partial class GitUtil : IGitUtil
     {
         try
         {
-            List<string> lines = await Run("--no-optional-locks -c safe.directory=* status --porcelain=v2 --branch", directory, log: false,
-                    cancellationToken: cancellationToken)
+            // Git reports +0 -0 for equal tips and +? -? for different tips without walking the commit graph.
+            const string status = "--no-optional-locks -c safe.directory=* status --porcelain=v2 --branch --no-ahead-behind --no-renames";
+            List<string> lines = await Run(status, directory, log: false, cancellationToken: cancellationToken)
                 .NoSync();
 
             foreach (string line in lines)
@@ -460,7 +447,7 @@ public sealed partial class GitUtil : IGitUtil
     {
         try
         {
-            await Run("diff --cached --quiet", directory, log: false, cancellationToken: cancellationToken)
+            await Run("diff --cached --quiet --no-renames", directory, log: false, cancellationToken: cancellationToken)
                 .NoSync();
             return false;
         }
@@ -475,7 +462,7 @@ public sealed partial class GitUtil : IGitUtil
     {
         try
         {
-            List<string> output = await Run("-c safe.directory=* status --porcelain", directory, log: false, cancellationToken: cancellationToken)
+            List<string> output = await Run("--no-optional-locks -c safe.directory=* status --porcelain --no-renames", directory, log: false, cancellationToken: cancellationToken)
                 .NoSync();
             return output.Count > 0;
         }
@@ -551,7 +538,7 @@ public sealed partial class GitUtil : IGitUtil
         }
     }
 
-    public ValueTask<List<string>> GetAllGitRepositoriesRecursively(string directory, CancellationToken cancellationToken = default, int? maxParallelism = null)
+    public async ValueTask<List<string>> GetAllGitRepositoriesRecursively(string directory, CancellationToken cancellationToken = default, int? maxParallelism = null)
     {
         int degreeOfParallelism = GetMaxParallelism(maxParallelism);
         if (_logger.IsEnabled(LogLevel.Debug))
@@ -560,7 +547,7 @@ public sealed partial class GitUtil : IGitUtil
         var result = new List<string>();
 
         if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory))
-            return ValueTask.FromResult(result);
+            return result;
 
         var opts = new EnumerationOptions
         {
@@ -574,6 +561,11 @@ public sealed partial class GitUtil : IGitUtil
         pending.Enqueue(Path.GetFullPath(directory));
         int partitionTarget = (int)Math.Min(int.MaxValue, (long)degreeOfParallelism * 4);
 
+        FileSystemEnumerable<(string? Child, ValueTask<bool> IsRepository)>.FindTransform classify =
+            (ref FileSystemEntry e) => IsGitControlPath(ref e)
+                ? (null, IsValidGitControlPath(ref e, cancellationToken))
+                : (e.ToFullPath(), default);
+
         // Split near the root first. Each remaining subtree can then be scanned independently without
         // synchronizing for every directory or filesystem entry.
         while (pending.Count > 0 && pending.Count < partitionTarget)
@@ -581,92 +573,105 @@ public sealed partial class GitUtil : IGitUtil
             cancellationToken.ThrowIfCancellationRequested();
             string currentDirectory = pending.Dequeue();
 
-            var entries = new FileSystemEnumerable<GitFileSystemEntry>(currentDirectory,
-                static (ref FileSystemEntry e) => new GitFileSystemEntry(e.ToFullPath(), e.IsDirectory,
-                    e.FileName.Equals(".git", StringComparison.OrdinalIgnoreCase)), opts)
+            var entries = new FileSystemEnumerable<(string? Child, ValueTask<bool> IsRepository)>(currentDirectory, classify, opts)
             {
-                // Do not allocate paths for ordinary files. We only need child directories and .git control files.
-                ShouldIncludePredicate = static (ref FileSystemEntry e) =>
-                    e.IsDirectory || e.FileName.Equals(".git", StringComparison.OrdinalIgnoreCase)
+                ShouldIncludePredicate = static (ref FileSystemEntry e) => e.IsDirectory || IsGitControlPath(ref e)
             };
 
             bool foundRepository = false;
-
-            foreach (GitFileSystemEntry entry in entries)
+            foreach (var (child, isRepository) in entries)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-
-                if (entry.IsGitControlPath)
+                if (child is not null)
                 {
-                    // A .git directory is repository metadata, never another search root.
-                    if (!foundRepository && LooksLikeValidGitControlPath(entry.Path, entry.IsDirectory))
-                    {
-                        result.Add(currentDirectory);
-                        foundRepository = true;
-                    }
-
-                    continue;
+                    cancellationToken.ThrowIfCancellationRequested();
+                    pending.Enqueue(child);
                 }
-
-                pending.Enqueue(entry.Path);
+                else if (await isRepository.NoSync() && !foundRepository)
+                {
+                    result.Add(currentDirectory);
+                    foundRepository = true;
+                }
             }
         }
 
         if (pending.Count == 0)
-            return ValueTask.FromResult(result);
+            return result;
 
-        var recursiveOpts = new EnumerationOptions
-        {
-            RecurseSubdirectories = true,
-            AttributesToSkip = FileAttributes.ReparsePoint,
-            IgnoreInaccessible = true,
-            MatchCasing = MatchCasing.CaseInsensitive
-        };
+        opts.RecurseSubdirectories = true;
         var discovered = new ConcurrentQueue<string>();
 
-        Parallel.ForEach(pending, CreateParallelOptions(cancellationToken, maxParallelism), seed =>
+        // Check cancellation even while traversing subtrees that contain no repositories.
+        RepositoryEntries.FindPredicate shouldRecurse = (ref FileSystemEntry entry) =>
         {
-            var entries = new FileSystemEnumerable<GitFileSystemEntry>(seed,
-                static (ref FileSystemEntry e) => new GitFileSystemEntry(e.ToFullPath(), e.IsDirectory,
-                    e.FileName.Equals(".git", StringComparison.OrdinalIgnoreCase)), recursiveOpts)
+            cancellationToken.ThrowIfCancellationRequested();
+            return !IsGitControlPath(ref entry);
+        };
+
+        RepositoryEntries.FindTransform transform =
+            (ref FileSystemEntry e) => (e.Directory.ToString(), IsValidGitControlPath(ref e, cancellationToken));
+
+        async ValueTask Scan(string seed, CancellationToken ct)
+        {
+            var entries = new RepositoryEntries(seed, transform, opts)
             {
-                ShouldIncludePredicate = static (ref FileSystemEntry e) => e.FileName.Equals(".git", StringComparison.OrdinalIgnoreCase),
-                ShouldRecursePredicate = static (ref FileSystemEntry e) => !e.FileName.Equals(".git", StringComparison.OrdinalIgnoreCase)
+                ShouldIncludePredicate = IsGitControlPath,
+                ShouldRecursePredicate = shouldRecurse
             };
 
-            foreach (GitFileSystemEntry entry in entries)
+            foreach (var (root, isRepository) in entries)
+            {
+                if (await isRepository.NoSync())
+                    discovered.Enqueue(root);
+
+                ct.ThrowIfCancellationRequested();
+            }
+        }
+
+        if (degreeOfParallelism == 1)
+        {
+            foreach (string seed in pending)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-
-                if (LooksLikeValidGitControlPath(entry.Path, entry.IsDirectory))
-                    discovered.Enqueue(Path.GetDirectoryName(entry.Path)!);
+                await Scan(seed, cancellationToken).NoSync();
             }
-        });
+        }
+        else
+        {
+            await Parallel.ForEachAsync(pending, CreateParallelOptions(cancellationToken, maxParallelism), Scan).NoSync();
+        }
 
         if (!discovered.IsEmpty)
         {
             var seen = new HashSet<string>(result, StringComparer.OrdinalIgnoreCase);
-
-            while (discovered.TryDequeue(out string? repoRoot))
+            while (discovered.TryDequeue(out string? repo))
             {
-                if (seen.Add(repoRoot))
-                    result.Add(repoRoot);
+                if (seen.Add(repo))
+                    result.Add(repo);
             }
         }
 
-        return ValueTask.FromResult(result);
+        return result;
     }
 
-    private static bool LooksLikeValidGitControlPath(string gitPath, bool isDirectory)
-    {
-        if (isDirectory)
-            return File.Exists(Path.Join(gitPath, "HEAD"));
+    private static bool IsGitControlPath(ref FileSystemEntry entry) => entry.FileName.Equals(".git", StringComparison.OrdinalIgnoreCase);
 
+    private ValueTask<bool> IsValidGitControlPath(ref FileSystemEntry entry, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (entry.IsDirectory)
+            return _fileUtil.Exists(Path.Join(entry.Directory, entry.FileName, "HEAD"), cancellationToken);
+
+        return ValueTask.FromResult(IsGitFile(entry.ToFullPath()));
+    }
+
+    private bool IsGitFile(string gitPath)
+    {
         try
         {
             Span<byte> buf = stackalloc byte[7];
-            using SafeFileHandle handle = File.OpenHandle(gitPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            int read = RandomAccess.Read(handle, buf, 0);
+            using FileStream stream = _fileUtil.OpenRead(gitPath, log: false);
+            // Read only the signature without allocating the stream's full read buffer.
+            int read = RandomAccess.Read(stream.SafeFileHandle, buf, 0);
             if (read < 7)
                 return false;
 
@@ -679,40 +684,46 @@ public sealed partial class GitUtil : IGitUtil
         }
     }
 
-    private readonly record struct GitFileSystemEntry(string Path, bool IsDirectory, bool IsGitControlPath);
-
     public async ValueTask<List<string>> GetAllDirtyRepositories(string directory, CancellationToken cancellationToken = default, int? maxParallelism = null)
     {
         List<string> repos = await GetAllGitRepositoriesRecursively(directory, cancellationToken, maxParallelism)
             .NoSync();
-        if (repos.Count == 0)
-            return [];
+        if (repos.Count <= 1 || GetMaxParallelism(maxParallelism) == 1)
+        {
+            var count = 0;
+            for (var i = 0; i < repos.Count; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (await IsRepositoryDirty(repos[i], cancellationToken).NoSync())
+                    repos[count++] = repos[i];
+            }
 
+            repos.RemoveRange(count, repos.Count - count);
+            return repos;
+        }
+
+        // Every slot is written before a successful scan completes. Failed scans never read the buffer.
         bool[] dirty = ArrayPool<bool>.Shared.Rent(repos.Count);
-        Array.Clear(dirty, 0, repos.Count);
-
         try
         {
             await Parallel.ForAsync(0, repos.Count, CreateParallelOptions(cancellationToken, maxParallelism), async (index, ct) =>
-                          {
-                              dirty[index] = await IsRepositoryDirty(repos[index], ct)
-                                  .NoSync();
-                          })
-                          .NoSync();
+            {
+                dirty[index] = await IsRepositoryDirty(repos[index], ct).NoSync();
+            }).NoSync();
 
-            var result = new List<string>();
-
+            var count = 0;
             for (var i = 0; i < repos.Count; i++)
             {
                 if (dirty[i])
-                    result.Add(repos[i]);
+                    repos[count++] = repos[i];
             }
 
-            return result;
+            repos.RemoveRange(count, repos.Count - count);
+            return repos;
         }
         finally
         {
-            ArrayPool<bool>.Shared.Return(dirty, clearArray: true);
+            ArrayPool<bool>.Shared.Return(dirty);
         }
     }
 
