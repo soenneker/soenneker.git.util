@@ -3,7 +3,7 @@ using Soenneker.Extensions.Task;
 using Soenneker.Extensions.ValueTask;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
-using Kevlar;
+using Soenneker.Utils.Retry;
 using Soenneker.Git.Util.Abstract;
 using Soenneker.Utils.Directory.Abstract;
 using Soenneker.Utils.File.Abstract;
@@ -48,7 +48,7 @@ public sealed partial class GitUtil : IGitUtil
     private readonly string _gitBinaryRelativePath;
     private readonly SemaphoreSlim _gitBinaryPathLock = new(1, 1);
     private string? _gitBinaryPath;
-    private readonly Shield _retry429;
+    private readonly RetryPolicy _retry429;
 
     // Cache Authorization header per token to avoid base64 work every call
     private readonly ConcurrentDictionary<string, string> _authHeaderCache = new(StringComparer.Ordinal);
@@ -97,23 +97,19 @@ public sealed partial class GitUtil : IGitUtil
             ? Path.Join("win-x64", "git", "cmd", "git.exe")
             : Path.Join("linux-x64", "git", "git.sh");
 
-        _retry429 = Shield
-                    .When<InvalidOperationException>(static ex =>
-                        ex.Message.Contains("429", StringComparison.OrdinalIgnoreCase) ||
-                        ex.Message.Contains("Too Many Requests", StringComparison.OrdinalIgnoreCase) ||
-                        ex.Message.Contains("rate limit", StringComparison.OrdinalIgnoreCase))
-                    .Retry(options =>
-                    {
-                        options.MaxRetries = 5;
-                        options.Backoff = Backoff.Custom(static attempt =>
-                            TimeSpan.FromSeconds(1 << attempt) + TimeSpan.FromMilliseconds(RandomUtil.Next(0, 500)));
-                        options.OnRetry = retry =>
-                        {
-                            _logger.LogWarning("Git rate limit detected – retry #{Attempt} in {Delay:n1}s", retry.AttemptNumber + 1,
-                                retry.Delay.TotalSeconds);
-                            return default;
-                        };
-                    });
+        _retry429 = new RetryPolicy(5, Backoff.Custom(static attempt =>
+            TimeSpan.FromSeconds(1 << attempt) + TimeSpan.FromMilliseconds(RandomUtil.Next(0, 500))))
+        {
+            ShouldRetry = static ex => ex is InvalidOperationException &&
+                (ex.Message.Contains("429", StringComparison.OrdinalIgnoreCase) ||
+                 ex.Message.Contains("Too Many Requests", StringComparison.OrdinalIgnoreCase) ||
+                 ex.Message.Contains("rate limit", StringComparison.OrdinalIgnoreCase)),
+            OnRetry = retry =>
+            {
+                _logger.LogWarning("Git rate limit detected – retry #{Attempt} in {Delay:n1}s", retry.AttemptNumber + 1, retry.Delay.TotalSeconds);
+                return default;
+            }
+        };
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -498,12 +494,7 @@ public sealed partial class GitUtil : IGitUtil
 
             const string pushCmd = "-c credential.helper= -c core.askPass= push origin HEAD";
 
-            await _retry429.ExecuteAsync(async token =>
-                           {
-                               await Run(pushCmd, directory, env: env, log: false, cancellationToken: token)
-                                   .NoSync();
-                           }, cancellationToken)
-                           .NoSync();
+            await _retry429.RunAsync(ct => Run(pushCmd, directory, env: env, log: false, cancellationToken: ct), cancellationToken).NoSync();
 
             _logger.LogInformation("Successfully pushed to {Dir}", directory);
         }
