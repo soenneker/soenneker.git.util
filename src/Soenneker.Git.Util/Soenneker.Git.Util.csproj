@@ -51,7 +51,7 @@
         <PackageReference Include="Soenneker.Libraries.Git.Windows" Version="4.0.1160" PrivateAssets="analyzers;build" />
         <PackageReference Include="Soenneker.Utils.File" Version="11.0.2393" />
         <PackageReference Include="Soenneker.Utils.Process" Version="11.0.1662" />
-        <PackageReference Include="Soenneker.Utils.Paths.Resources" Version="11.0.366" />
+        <PackageReference Include="Soenneker.Utils.Paths.Resources" Version="11.0.367" />
     </ItemGroup>
     <ItemGroup>
         <PackageReference Include="Soenneker.Extensions.ValueTask" Version="11.0.141" />
