@@ -19,6 +19,7 @@ using System.IO.Enumeration;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading;
+using Soenneker.Asyncs.Semaphores;
 using System.Threading.Tasks;
 using Soenneker.Utils.Random;
 using Soenneker.Utils.Runtime;
@@ -47,7 +48,7 @@ public sealed partial class GitUtil : IGitUtil
     private readonly IResourcesPathUtil _resourcesPathUtil;
 
     private readonly string _gitBinaryRelativePath;
-    private readonly SemaphoreSlim _gitBinaryPathLock = new(1, 1);
+    private readonly AsyncSemaphore _gitBinaryPathLock = new(1);
     private string? _gitBinaryPath;
     private readonly RetryPolicy _retry429;
 
@@ -198,24 +199,14 @@ public sealed partial class GitUtil : IGitUtil
 
     private async ValueTask<string> GetGitBinaryPath(CancellationToken cancellationToken)
     {
-        await _gitBinaryPathLock.WaitAsync(cancellationToken)
-                                .NoSync();
-
-        try
-        {
-            string? cached = _gitBinaryPath;
-            if (cached is not null)
-                return cached;
-
-            cached = await _resourcesPathUtil.GetResourceFilePath(_gitBinaryRelativePath, cancellationToken)
-                                                .NoSync();
-            Volatile.Write(ref _gitBinaryPath, cached);
+        using SemaphoreLease lease = await _gitBinaryPathLock.Acquire(cancellationToken).NoSync();
+        string? cached = _gitBinaryPath;
+        if (cached is not null)
             return cached;
-        }
-        finally
-        {
-            _gitBinaryPathLock.Release();
-        }
+
+        cached = await _resourcesPathUtil.GetResourceFilePath(_gitBinaryRelativePath, cancellationToken).NoSync();
+        Volatile.Write(ref _gitBinaryPath, cached);
+        return cached;
     }
 
     private async ValueTask ForEachRepo(List<string> repos, bool parallel, int? maxParallelism, CancellationToken ct, Func<string, CancellationToken, ValueTask> action)
