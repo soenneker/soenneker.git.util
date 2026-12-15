@@ -245,6 +245,7 @@ public class GitUtilTests : HostedUnitTest
 
     [Skip("Manual")]
     //[LocalOnly]
+    [Test]
     public async ValueTask GetAllGitRepositoriesRecursively_should_not_be_null_or_empty()
     {
         List<string> result = await _util.GetAllGitRepositoriesRecursively(@"c:\git");
@@ -253,18 +254,24 @@ public class GitUtilTests : HostedUnitTest
     }
 
     [LocalOnly]
+    [Test]
+    [Skip("Manual")]
     public async ValueTask CloneToTempDirectory()
     {
         await _util.CloneToTempDirectory("https://github.com/git/git");
     }
 
     [LocalOnly]
+    [Test]
+    [Skip("Manual")]
     public async ValueTask Fetch_should_fetch()
     {
         await _util.Fetch(@"");
     }
 
     [LocalOnly]
+    [Test]
+    [Skip("Manual")]
     public async ValueTask Pull_should_pull()
     {
         await _util.Pull(@"");
