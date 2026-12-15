@@ -46,11 +46,11 @@
 
     <ItemGroup>
         <PackageReference Include="Soenneker.Asyncs.Semaphores" Version="11.0.55" />
-        <PackageReference Include="Soenneker.Utils.Retry" Version="11.0.1" />
+        <PackageReference Include="Soenneker.Utils.Retry" Version="11.0.3" />
         <PackageReference Include="Soenneker.Extensions.Configuration" Version="11.0.924" />
         <PackageReference Include="Soenneker.Libraries.Git.Linux" Version="11.0.207" PrivateAssets="analyzers;build" />
         <PackageReference Include="Soenneker.Libraries.Git.Windows" Version="4.0.1160" PrivateAssets="analyzers;build" />
-        <PackageReference Include="Soenneker.Utils.File" Version="11.0.2401" />
+        <PackageReference Include="Soenneker.Utils.File" Version="11.0.2402" />
         <PackageReference Include="Soenneker.Utils.Process" Version="11.0.1669" />
         <PackageReference Include="Soenneker.Utils.Paths.Resources" Version="11.0.374" />
     </ItemGroup>
