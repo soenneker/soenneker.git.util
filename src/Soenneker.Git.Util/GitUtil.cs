@@ -30,6 +30,17 @@ namespace Soenneker.Git.Util;
 
 public sealed partial class GitUtil : IGitUtil
 {
+    private static readonly Action<ILogger, string, string, string, Exception?> _logCommand =
+        LoggerMessage.Define<string, string, string>(LogLevel.Information, default, "[git] {GitBinary} {Arguments} (cwd: {Cwd})");
+    private static readonly Action<ILogger, string, Exception?> _logNoChanges =
+        LoggerMessage.Define<string>(LogLevel.Information, default, "No changes detected in {Dir}");
+    private static readonly Action<ILogger, string, Exception?> _logFetched =
+        LoggerMessage.Define<string>(LogLevel.Information, default, "Fetched {Dir}");
+    private static readonly Action<ILogger, string, Exception?> _logNoLocalChanges =
+        LoggerMessage.Define<string>(LogLevel.Information, default, "No local changes to commit in {Dir}");
+    private static readonly Action<ILogger, string, Exception?> _logPushed =
+        LoggerMessage.Define<string>(LogLevel.Information, default, "Successfully pushed to {Dir}");
+
     private readonly string _configToken;
     private readonly string _configName;
     private readonly string _configEmail;
@@ -175,8 +186,8 @@ public sealed partial class GitUtil : IGitUtil
     private ValueTask<List<string>> StartGit(string gitBinaryPath, string arguments, string? workingDirectory, Dictionary<string, string>? env,
         bool log, CancellationToken cancellationToken)
     {
-        if (_logGitCommands && log && _logger.IsEnabled(LogLevel.Information))
-            _logger.LogInformation("[git] {GitBinary} {Arguments} (cwd: {Cwd})", gitBinaryPath, arguments, workingDirectory ?? "<null>");
+        if (_logGitCommands && log)
+            _logCommand(_logger, gitBinaryPath, arguments, workingDirectory ?? "<null>", null);
 
         Dictionary<string, string>? actualEnv = env;
 
@@ -400,7 +411,7 @@ public sealed partial class GitUtil : IGitUtil
                 .NoSync();
             if (!hasStagedChanges)
             {
-                _logger.LogInformation("No changes detected in {Dir}", directory);
+                _logNoChanges(_logger, directory, null);
                 return false;
             }
 
@@ -474,7 +485,7 @@ public sealed partial class GitUtil : IGitUtil
 
             await _retry429.RunAsync(ct => Run(pushCmd, directory, env: env, log: false, cancellationToken: ct), cancellationToken).NoSync();
 
-            _logger.LogInformation("Successfully pushed to {Dir}", directory);
+            _logPushed(_logger, directory, null);
         }
         catch (Exception ex)
         {
@@ -520,7 +531,7 @@ public sealed partial class GitUtil : IGitUtil
 
             await Run("fetch origin --filter=blob:none --prune", directory, env: env, cancellationToken: cancellationToken)
                 .NoSync();
-            _logger.LogInformation("Fetched {Dir}", directory);
+            _logFetched(_logger, directory, null);
         }
         catch (Exception ex)
         {
@@ -550,7 +561,11 @@ public sealed partial class GitUtil : IGitUtil
 
         var pending = new Queue<string>();
         pending.Enqueue(Path.GetFullPath(directory));
-        int partitionTarget = (int)Math.Min(int.MaxValue, (long)degreeOfParallelism * 4);
+        // With one worker, scan the root directly on Windows. Keep the initial directory-by-directory
+        // checks on case-sensitive systems before merging results with the case-insensitive comparer.
+        int partitionTarget = degreeOfParallelism == 1 && RuntimeUtil.IsWindows()
+            ? 1
+            : (int)Math.Min(int.MaxValue, (long)degreeOfParallelism * 4);
 
         FileSystemEnumerable<(string? Child, ValueTask<bool> IsRepository)>.FindTransform classify =
             (ref FileSystemEntry e) => IsGitControlPath(ref e)
@@ -589,7 +604,15 @@ public sealed partial class GitUtil : IGitUtil
             return result;
 
         opts.RecurseSubdirectories = true;
-        var discovered = new ConcurrentQueue<string>();
+        bool sequential = degreeOfParallelism == 1 || pending.Count == 1;
+        ConcurrentQueue<string>? discovered = sequential ? null : new();
+        HashSet<string>? seen = null;
+
+        void AddRepository(string root)
+        {
+            seen ??= new HashSet<string>(result, StringComparer.OrdinalIgnoreCase);
+            if (seen.Add(root)) result.Add(root);
+        }
 
         // Check cancellation even while traversing subtrees that contain no repositories.
         RepositoryEntries.FindPredicate shouldRecurse = (ref FileSystemEntry entry) =>
@@ -612,13 +635,16 @@ public sealed partial class GitUtil : IGitUtil
             foreach (var (root, isRepository) in entries)
             {
                 if (await isRepository.NoSync())
-                    discovered.Enqueue(root);
+                {
+                    if (discovered is null) AddRepository(root);
+                    else discovered.Enqueue(root);
+                }
 
                 ct.ThrowIfCancellationRequested();
             }
         }
 
-        if (degreeOfParallelism == 1)
+        if (sequential)
         {
             foreach (string seed in pending)
             {
@@ -631,15 +657,9 @@ public sealed partial class GitUtil : IGitUtil
             await Parallel.ForEachAsync(pending, CreateParallelOptions(cancellationToken, maxParallelism), Scan).NoSync();
         }
 
-        if (!discovered.IsEmpty)
-        {
-            var seen = new HashSet<string>(result, StringComparer.OrdinalIgnoreCase);
+        if (discovered is not null)
             while (discovered.TryDequeue(out string? repo))
-            {
-                if (seen.Add(repo))
-                    result.Add(repo);
-            }
-        }
+                AddRepository(repo);
 
         return result;
     }
@@ -724,7 +744,7 @@ public sealed partial class GitUtil : IGitUtil
         if (!await TryCommit(directory, message, name, email, cancellationToken)
                 .NoSync())
         {
-            _logger.LogInformation("No local changes to commit in {Dir}", directory);
+            _logNoLocalChanges(_logger, directory, null);
             return;
         }
 
