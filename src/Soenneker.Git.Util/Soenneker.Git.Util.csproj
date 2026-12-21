@@ -45,7 +45,7 @@
     </ItemGroup>
 
     <ItemGroup>
-        <PackageReference Include="Soenneker.Asyncs.Semaphores" Version="11.0.55" />
+        <PackageReference Include="Soenneker.Asyncs.Semaphores" Version="11.0.56" />
         <PackageReference Include="Soenneker.Utils.Retry" Version="11.0.3" />
         <PackageReference Include="Soenneker.Extensions.Configuration" Version="11.0.925" />
         <PackageReference Include="Soenneker.Libraries.Git.Linux" Version="11.0.215" PrivateAssets="analyzers;build" />
