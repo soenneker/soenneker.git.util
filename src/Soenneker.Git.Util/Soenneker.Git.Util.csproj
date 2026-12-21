@@ -55,6 +55,6 @@
         <PackageReference Include="Soenneker.Utils.Paths.Resources" Version="11.0.376" />
     </ItemGroup>
     <ItemGroup>
-        <PackageReference Include="Soenneker.Extensions.ValueTask" Version="11.0.142" />
+        <PackageReference Include="Soenneker.Extensions.ValueTask" Version="11.0.143" />
     </ItemGroup>
 </Project>
