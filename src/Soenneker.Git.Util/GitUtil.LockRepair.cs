@@ -46,7 +46,7 @@ public sealed partial class GitUtil
 
                 removed++;
                 if (_logger.IsEnabled(LogLevel.Information))
-                    _logger.LogInformation("Removed stale index lock {Path}", path);
+                    _logRemovedLock(_logger, path, null);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {

@@ -58,7 +58,7 @@ public sealed partial class GitUtil
     {
         try
         {
-            _logger.LogInformation("Garbage collecting {Dir}...", directory);
+            _logCollect(_logger, directory, null);
 
             await Run("gc", directory, cancellationToken: cancellationToken)
                 .NoSync();
@@ -79,7 +79,7 @@ public sealed partial class GitUtil
     /// <returns>A task that represents the asynchronous operation.</returns>
     public async ValueTask GarbageCollectOrReclone(string directory, string? token = null, CancellationToken cancellationToken = default)
     {
-        _logger.LogInformation("Garbage collecting {Dir}...", directory);
+        _logCollect(_logger, directory, null);
 
         try
         {

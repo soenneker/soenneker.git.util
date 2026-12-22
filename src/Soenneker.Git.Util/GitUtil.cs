@@ -30,6 +30,20 @@ namespace Soenneker.Git.Util;
 
 public sealed partial class GitUtil : IGitUtil
 {
+    private static readonly Action<ILogger, string, string, Exception?> _logSwitched =
+        LoggerMessage.Define<string, string>(LogLevel.Information, default, "Switched {Dir} to remote branch '{Branch}'");
+    private static readonly Action<ILogger, string, string, Exception?> _logClone =
+        LoggerMessage.Define<string, string>(LogLevel.Information, default, "Cloning {Uri} into {Dir} ...");
+    private static readonly Action<ILogger, string, Exception?> _logCloned =
+        LoggerMessage.Define<string>(LogLevel.Information, default, "Finished cloning {Uri}");
+    private static readonly Action<ILogger, string, Exception?> _logPulled =
+        LoggerMessage.Define<string>(LogLevel.Debug, default, "Pulled latest changes for {Dir}", new LogDefineOptions { SkipEnabledCheck = true });
+    private static readonly Action<ILogger, string, Exception?> _logScan =
+        LoggerMessage.Define<string>(LogLevel.Debug, default, "Scanning for git repositories under {Root}", new LogDefineOptions { SkipEnabledCheck = true });
+    private static readonly Action<ILogger, string, Exception?> _logRemovedLock =
+        LoggerMessage.Define<string>(LogLevel.Information, default, "Removed stale index lock {Path}", new LogDefineOptions { SkipEnabledCheck = true });
+    private static readonly Action<ILogger, string, Exception?> _logCollect =
+        LoggerMessage.Define<string>(LogLevel.Information, default, "Garbage collecting {Dir}...");
     private static readonly Action<ILogger, string, string, string, Exception?> _logCommand =
         LoggerMessage.Define<string, string, string>(LogLevel.Information, default, "[git] {GitBinary} {Arguments} (cwd: {Cwd})");
     private static readonly Action<ILogger, string, Exception?> _logNoChanges =
@@ -258,7 +272,7 @@ public sealed partial class GitUtil : IGitUtil
             await Run(_checkoutArguments, directory, cancellationToken: cancellationToken)
                 .NoSync();
 
-            _logger.LogInformation("Switched {Dir} to remote branch '{Branch}'", directory, _defaultBranch);
+            _logSwitched(_logger, directory, _defaultBranch, null);
         }
         catch (Exception ex)
         {
@@ -325,7 +339,7 @@ public sealed partial class GitUtil : IGitUtil
 
     public async ValueTask Clone(string uri, string directory, string? token = null, bool shallow = false, CancellationToken cancellationToken = default)
     {
-        _logger.LogInformation("Cloning {Uri} into {Dir} ...", uri, directory);
+        _logClone(_logger, uri, directory, null);
 
         try
         {
@@ -337,7 +351,7 @@ public sealed partial class GitUtil : IGitUtil
 
             await Run(args, env: env, cancellationToken: cancellationToken)
                 .NoSync();
-            _logger.LogInformation("Finished cloning {Uri}", uri);
+            _logCloned(_logger, uri, null);
         }
         catch (Exception ex)
         {
@@ -382,7 +396,7 @@ public sealed partial class GitUtil : IGitUtil
             await Run(_pullArguments, directory, env: env, cancellationToken: cancellationToken)
                 .NoSync();
             if (_logger.IsEnabled(LogLevel.Debug))
-                _logger.LogDebug("Pulled latest changes for {Dir}", directory);
+                _logPulled(_logger, directory, null);
         }
         catch (Exception ex)
         {
@@ -544,7 +558,7 @@ public sealed partial class GitUtil : IGitUtil
     {
         int degreeOfParallelism = GetMaxParallelism(maxParallelism);
         if (_logger.IsEnabled(LogLevel.Debug))
-            _logger.LogDebug("Scanning for git repositories under {Root}", directory);
+            _logScan(_logger, directory, null);
 
         var result = new List<string>();
 
