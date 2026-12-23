@@ -1,3 +1,4 @@
+using Soenneker.Utils.Directory.Registrars;
 using Soenneker.Utils.File.Registrars;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Configuration;
@@ -21,6 +22,7 @@ public class Host : UnitTestHost
 
     private static void SetupIoC(IServiceCollection services)
     {
+        services.AddDirectoryUtilAsSingleton();
         services.AddFileUtilAsSingleton();
         services.AddLogging(builder =>
         {

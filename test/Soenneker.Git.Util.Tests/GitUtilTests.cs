@@ -1,3 +1,4 @@
+using Soenneker.Utils.Directory.Abstract;
 using Soenneker.Utils.File.Abstract;
 using System;
 using System.Collections.Generic;
@@ -34,9 +35,9 @@ public class GitUtilTests : HostedUnitTest
     [Arguments(16)]
     public async ValueTask GetAllDirtyRepositories_should_return_dirty_repositories(int maxParallelism, CancellationToken cancellationToken)
     {
-        string root = Directory.CreateTempSubdirectory().FullName;
+        string root = await Resolve<IDirectoryUtil>(true).CreateTempDirectory(cancellationToken);
         string repo = Path.Join(root, "repo");
-        Directory.CreateDirectory(repo);
+        await Resolve<IDirectoryUtil>(true).Create(repo, cancellationToken: cancellationToken);
 
         try
         {
@@ -59,7 +60,7 @@ public class GitUtilTests : HostedUnitTest
     [Test]
     public async ValueTask GetAllDirtyRepositories_should_filter_mixed_repositories_in_both_scan_modes(CancellationToken cancellationToken)
     {
-        string root = Directory.CreateTempSubdirectory().FullName;
+        string root = await Resolve<IDirectoryUtil>(true).CreateTempDirectory(cancellationToken);
         var expected = new List<string>();
 
         try
@@ -67,7 +68,7 @@ public class GitUtilTests : HostedUnitTest
             // Eight siblings reach the partition threshold for two workers.
             for (var i = 0; i < 8; i++)
             {
-                string repo = Directory.CreateDirectory(Path.Join(root, $"repo-{i}")).FullName;
+                string repo = (await _fileUtil.CreateDirectory(Path.Join(root, $"repo-{i}"), cancellationToken: cancellationToken)).FullName;
                 await RunGit("init", repo, cancellationToken);
                 if (i % 2 == 0)
                     continue;
@@ -91,7 +92,7 @@ public class GitUtilTests : HostedUnitTest
     [Test]
     public async ValueTask GetAllDirtyRepositories_should_return_dirty_repository_when_directory_is_repo_root(CancellationToken cancellationToken)
     {
-        string repo = Directory.CreateTempSubdirectory().FullName;
+        string repo = await Resolve<IDirectoryUtil>(true).CreateTempDirectory(cancellationToken);
 
         try
         {
@@ -114,7 +115,7 @@ public class GitUtilTests : HostedUnitTest
     [Test]
     public async ValueTask GetAllDirtyRepositories_should_return_repository_with_unpushed_commit(CancellationToken cancellationToken)
     {
-        string root = Directory.CreateTempSubdirectory().FullName;
+        string root = await Resolve<IDirectoryUtil>(true).CreateTempDirectory(cancellationToken);
         string remote = Path.Join(root, "remote.git");
         string repo = Path.Join(root, "repo");
 
@@ -147,7 +148,7 @@ public class GitUtilTests : HostedUnitTest
     [Test]
     public async ValueTask GetAllDirtyRepositories_should_detect_behind_repository_but_not_clean_repository(CancellationToken cancellationToken)
     {
-        string root = Directory.CreateTempSubdirectory().FullName;
+        string root = await Resolve<IDirectoryUtil>(true).CreateTempDirectory(cancellationToken);
         string remote = Path.Join(root, "remote.git");
         string repo = Path.Join(root, "repo");
         string updater = Path.Join(root, "updater");
@@ -185,7 +186,7 @@ public class GitUtilTests : HostedUnitTest
     [Test]
     public async ValueTask SwitchToRemoteBranch_should_not_discard_working_tree_changes(CancellationToken cancellationToken)
     {
-        string root = Directory.CreateTempSubdirectory().FullName;
+        string root = await Resolve<IDirectoryUtil>(true).CreateTempDirectory(cancellationToken);
         string remote = Path.Join(root, "remote.git");
         string repo = Path.Join(root, "repo");
 
@@ -216,15 +217,15 @@ public class GitUtilTests : HostedUnitTest
     [Arguments(16)]
     public async ValueTask GetAllGitRepositoriesRecursively_should_find_nested_and_linked_worktrees(int maxParallelism, CancellationToken cancellationToken)
     {
-        string root = Directory.CreateTempSubdirectory().FullName;
+        string root = await Resolve<IDirectoryUtil>(true).CreateTempDirectory(cancellationToken);
         string repo = Path.Join(root, "repo");
         string nestedRepo = Path.Join(repo, "nested");
         string linkedWorktree = Path.Join(root, "linked-worktree");
         string notARepo = Path.Join(root, "not-a-repo");
 
-        Directory.CreateDirectory(nestedRepo);
-        Directory.CreateDirectory(linkedWorktree);
-        Directory.CreateDirectory(notARepo);
+        await Resolve<IDirectoryUtil>(true).Create(nestedRepo, cancellationToken: cancellationToken);
+        await Resolve<IDirectoryUtil>(true).Create(linkedWorktree, cancellationToken: cancellationToken);
+        await Resolve<IDirectoryUtil>(true).Create(notARepo, cancellationToken: cancellationToken);
 
         try
         {
@@ -293,10 +294,10 @@ public class GitUtilTests : HostedUnitTest
 
     private async Task DeleteDirectory(string path)
     {
-        if (!Directory.Exists(path))
+        if (!await Resolve<IDirectoryUtil>(true).Exists(path))
             return;
 
         await _fileUtil.TryRemoveReadonlyAndArchiveAttributesFromAll(path, log: false);
-        Directory.Delete(path, true);
+        await Resolve<IDirectoryUtil>(true).Delete(path);
     }
 }

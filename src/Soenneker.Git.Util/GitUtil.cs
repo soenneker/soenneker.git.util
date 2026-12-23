@@ -562,7 +562,7 @@ public sealed partial class GitUtil : IGitUtil
 
         var result = new List<string>();
 
-        if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory))
+        if (string.IsNullOrWhiteSpace(directory) || !await _directoryUtil.Exists(directory, cancellationToken))
             return result;
 
         var opts = new EnumerationOptions
